@@ -1,5 +1,7 @@
 mod app;
 mod archive;
+mod i18n;
+mod iso;
 mod nfmng;
 mod ui;
 mod win_menu;

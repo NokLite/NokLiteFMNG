@@ -1,5 +1,6 @@
-use crate::app::NokLiteApp;
+use crate::app::{NokLiteApp, PreviewContent};
 use crate::archive::extract_any_smart;
+use crate::i18n::Lang;
 use crate::nfmng::{pack_paths_to_nfmng, WorkerEvent};
 use crate::win_menu;
 use eframe::egui;
@@ -45,13 +46,24 @@ impl eframe::App for NokLiteApp {
             });
         });
 
+        if self.preview.is_some() {
+            egui::Panel::right("preview_panel")
+                .default_size(380.0)
+                .resizable(true)
+                .show(ui, |ui| self.draw_preview_panel(ui));
+        }
+
         egui::CentralPanel::default().show(ui, |ui| self.draw_file_list(ui));
     }
 }
 
 impl NokLiteApp {
     fn draw_theme_button(&mut self, ui: &mut egui::Ui) {
-        let tip = if self.dark_mode { "Светлая тема" } else { "Тёмная тема" };
+        let tip = if self.dark_mode {
+            self.lang.t("Светлая тема", "Light theme")
+        } else {
+            self.lang.t("Тёмная тема", "Dark theme")
+        };
         let resp = ui.button("   ").on_hover_text(tip);
         let p = ui.painter();
         let c = resp.rect.center();
@@ -88,20 +100,26 @@ impl NokLiteApp {
     }
 
     fn draw_toolbar(&mut self, ui: &mut egui::Ui) {
+        let l = self.lang;
         ui.horizontal(|ui| {
             self.draw_theme_button(ui);
+            if ui.button(l.code()).on_hover_text("Language / Язык").clicked() {
+                self.lang = if self.lang == Lang::Ru { Lang::En } else { Lang::Ru };
+            }
             ui.separator();
 
-            if ui.button("< Назад").clicked() {
+            if ui.button(l.t("< Назад", "< Back")).clicked() {
                 if self.opened_archive.is_some() {
                     self.opened_archive = None;
                     self.archive_entries.clear();
+                    self.clear_preview();
+                    self.search_query.clear();
                     self.path_input = self.current_dir.display().to_string();
                 } else if let Some(p) = self.current_dir.parent() {
                     self.navigate_to(p.to_path_buf());
                 }
             }
-            if ui.button("Обновить").clicked() {
+            if ui.button(l.t("Обновить", "Refresh")).clicked() {
                 self.drives = Self::detect_drives();
                 self.refresh_dir();
             }
@@ -113,32 +131,46 @@ impl NokLiteApp {
                 }
             }
             ui.separator();
-            if ui.button("Встроить в Windows").clicked() {
+            if ui.button(l.t("Встроить в Windows", "Integrate into Windows")).clicked() {
                 match win_menu::register_system_integration() {
-                    Ok(()) => self.status_message = "Ассоциация и меню ПКМ готовы!".into(),
-                    Err(e) => self.status_message = format!("Ошибка: {e}"),
+                    Ok(()) => {
+                        self.status_message = l
+                            .t("Ассоциация и меню ПКМ готовы!", "File association & context menu ready!")
+                            .into();
+                    }
+                    Err(e) => self.status_message = format!("Error: {e}"),
                 }
             }
         });
 
         ui.horizontal(|ui| {
-            ui.label("Пароль:");
+            ui.label(l.t("Пароль:", "Password:"));
             let pw_edit = egui::TextEdit::singleline(&mut self.password)
                 .password(true)
-                .desired_width(110.0);
+                .desired_width(100.0);
             ui.add(pw_edit);
 
             if let Some((p, k)) = self.opened_archive.clone() {
-                if ui.button("Открыть с паролем").clicked() {
+                if ui.button(l.t("Открыть с паролем", "Unlock")).clicked() {
                     self.open_archive(&p, k);
                 }
             }
             ui.separator();
             self.draw_action_button(ui);
+
+            ui.separator();
+            ui.label(l.t("Поиск:", "Search:"));
+            let search = egui::TextEdit::singleline(&mut self.search_query)
+                .hint_text(l.t("Фильтр...", "Filter..."))
+                .desired_width(140.0);
+            ui.add(search);
+            if !self.search_query.is_empty() && ui.button("X").clicked() {
+                self.search_query.clear();
+            }
         });
 
         ui.horizontal(|ui| {
-            ui.label("Путь:");
+            ui.label(l.t("Путь:", "Path:"));
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.path_input)
                     .desired_width(f32::INFINITY),
@@ -150,8 +182,9 @@ impl NokLiteApp {
     }
 
     fn draw_action_button(&mut self, ui: &mut egui::Ui) {
+        let l = self.lang;
         if let Some((arc, kind)) = self.opened_archive.clone() {
-            let btn = egui::Button::new("Умная распаковка");
+            let btn = egui::Button::new(l.t("Умная распаковка", "Smart Extract"));
             if ui.add_enabled(!self.is_busy, btn).clicked() {
                 let (tx, rx) = mpsc::channel();
                 self.worker_rx = Some(rx);
@@ -167,9 +200,9 @@ impl NokLiteApp {
 
         let cnt = self.selected.len();
         let text = if cnt > 0 {
-            format!("Сжать выбранное ({cnt}) в .nfmng")
+            format!("{} ({cnt}) -> .nfmng", l.t("Сжать", "Pack"))
         } else {
-            "Сжать папку в .nfmng".into()
+            l.t("Сжать папку в .nfmng", "Pack folder to .nfmng").into()
         };
         if ui.add_enabled(!self.is_busy, egui::Button::new(text)).clicked() {
             let (paths, out) = if cnt > 0 {
@@ -184,7 +217,7 @@ impl NokLiteApp {
                 let stem = self.current_dir.file_name().and_then(|s| s.to_str()).unwrap_or("arc");
                 (vec![self.current_dir.clone()], par.join(format!("{stem}.nfmng")))
             } else {
-                self.status_message = "Нельзя сжать весь диск".into();
+                self.status_message = l.t("Нельзя сжать весь диск", "Cannot pack root drive").into();
                 return;
             };
             let (tx, rx) = mpsc::channel();
@@ -197,32 +230,93 @@ impl NokLiteApp {
         }
     }
 
+    fn draw_preview_panel(&mut self, ui: &mut egui::Ui) {
+        let l = self.lang;
+        ui.horizontal(|ui| {
+            if ui.button(l.t("Закрыть [X]", "Close [X]")).clicked() {
+                self.clear_preview();
+                return;
+            }
+            if let Some(title) = &self.preview_title {
+                ui.strong(title);
+            }
+        });
+        ui.separator();
+
+        egui::ScrollArea::both().show(ui, |ui| {
+            match &self.preview {
+                Some(PreviewContent::Text(txt)) => {
+                    ui.add(egui::Label::new(egui::RichText::new(txt).monospace()).wrap());
+                }
+                Some(PreviewContent::Image(tex, sz)) => {
+                    let max_w = ui.available_width().max(120.0);
+                    let scale = (max_w / sz.x).min(1.0);
+                    ui.image((tex.id(), *sz * scale));
+                }
+                Some(PreviewContent::Error(err)) => {
+                    ui.colored_label(egui::Color32::LIGHT_RED, err);
+                }
+                None => {}
+            }
+        });
+    }
+
     fn draw_file_list(&mut self, ui: &mut egui::Ui) {
         let row_h = 22.0;
+        let q = self.search_query.trim().to_lowercase();
+        let unit = self.lang.t("КБ", "KB");
+
         if self.opened_archive.is_some() {
-            let total = self.archive_entries.len();
-            egui::ScrollArea::vertical().show_rows(ui, row_h, total, |ui, r| {
-                for i in r {
-                    let e = &self.archive_entries[i];
+            let filtered: Vec<usize> = self
+                .archive_entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| q.is_empty() || e.name.to_lowercase().contains(&q))
+                .map(|(idx, _)| idx)
+                .collect();
+
+            let mut preview_target = None;
+            egui::ScrollArea::vertical().show_rows(ui, row_h, filtered.len(), |ui, r| {
+                for row in r {
+                    let e = &self.archive_entries[filtered[row]];
                     let tag = if e.is_dir { "[DIR]" } else { "[FILE]" };
-                    let sz = if e.is_dir { String::new() } else { format!(" ({} КБ)", e.size.div_ceil(1024)) };
-                    ui.label(format!("{tag} {}{sz}", e.name));
+                    let sz = if e.is_dir {
+                        String::new()
+                    } else {
+                        format!(" ({} {unit})", e.size.div_ceil(1024))
+                    };
+                    let active = self.preview_title.as_deref() == Some(e.name.as_str());
+                    let resp = ui.selectable_label(active, format!("{tag} {}{sz}", e.name));
+                    if resp.clicked() && !e.is_dir {
+                        preview_target = Some(e.name.clone());
+                    }
                 }
             });
+            if let Some(name) = preview_target {
+                self.load_archive_preview(ui.ctx(), &name);
+            }
             return;
         }
 
-        let total = self.cached_items.len();
+        let filtered: Vec<usize> = self
+            .cached_items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| q.is_empty() || it.name.to_lowercase().contains(&q))
+            .map(|(idx, _)| idx)
+            .collect();
+
         let mut next_dir = None;
         let mut next_arc = None;
 
-        egui::ScrollArea::vertical().show_rows(ui, row_h, total, |ui, r| {
-            for i in r {
-                let path = self.cached_items[i].path.clone();
-                let name = self.cached_items[i].name.clone();
-                let is_dir = self.cached_items[i].is_dir;
-                let kind = self.cached_items[i].archive_kind;
-                let size = self.cached_items[i].size;
+        egui::ScrollArea::vertical().show_rows(ui, row_h, filtered.len(), |ui, r| {
+            for row in r {
+                let idx = filtered[row];
+                let path = self.cached_items[idx].path.clone();
+                let name = self.cached_items[idx].name.clone();
+                let is_dir = self.cached_items[idx].is_dir;
+                let kind = self.cached_items[idx].archive_kind;
+                let size = self.cached_items[idx].size;
                 let mut chk = self.selected.contains(&path);
 
                 ui.horizontal(|ui| {
@@ -230,7 +324,7 @@ impl NokLiteApp {
                         if chk { self.selected.insert(path.clone()); } else { self.selected.remove(&path); }
                     }
                     let tag = if is_dir { "[DIR]" } else if let Some(k) = kind { k.tag() } else { "[FILE]" };
-                    let sz = if is_dir { String::new() } else { format!(" ({} КБ)", size.div_ceil(1024)) };
+                    let sz = if is_dir { String::new() } else { format!(" ({} {unit})", size.div_ceil(1024)) };
                     let resp = ui.selectable_label(chk, format!("{tag} {name}{sz}"));
                     if resp.clicked() {
                         let ctrl = ui.input(|inp| inp.modifiers.ctrl);

@@ -292,3 +292,39 @@ pub fn extract_nfmng_smart(
     }
 Ok(target_dir)
 }
+pub fn extract_nfmng_single_file(
+    arc_path: &Path,
+    target_name: &str,
+    password: &str,
+) -> Result<Vec<u8>, String> {
+    let payload = decode_nfmng_payload(arc_path, password)?;
+    let mut cur = Cursor::new(payload);
+    let mut count_buf = [0u8; 4];
+    cur.read_exact(&mut count_buf).map_err(|e| e.to_string())?;
+    let count = u32::from_le_bytes(count_buf) as usize;
+
+    for _ in 0..count {
+        let mut kind = [0u8; 1];
+        cur.read_exact(&mut kind).map_err(|e| e.to_string())?;
+        let is_dir = kind[0] == 1;
+
+        let mut len_buf = [0u8; 2];
+        cur.read_exact(&mut len_buf).map_err(|e| e.to_string())?;
+        let mut nb = vec![0u8; u16::from_le_bytes(len_buf) as usize];
+        cur.read_exact(&mut nb).map_err(|e| e.to_string())?;
+        let raw_name = String::from_utf8_lossy(&nb);
+
+        let mut size_buf = [0u8; 8];
+        cur.read_exact(&mut size_buf).map_err(|e| e.to_string())?;
+        let size = u64::from_le_bytes(size_buf) as usize;
+
+        if !is_dir && raw_name == target_name {
+            let mut data = vec![0u8; size];
+            cur.read_exact(&mut data).map_err(|e| e.to_string())?;
+            return Ok(data);
+        } else if !is_dir {
+            cur.set_position(cur.position() + size as u64);
+        }
+    }
+    Err("Файл не найден в архиве".to_owned())
+}
